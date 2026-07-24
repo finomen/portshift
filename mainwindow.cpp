@@ -168,8 +168,22 @@ void MainWindow::pollMonitorInput() {
         qDebug() << "Monitor input changed from" << Qt::hex << lastKnownInput << "to" << currentInput;
         lastKnownInput = currentInput;
 
-        // Check if this is MY device's input
+        // Update the internal state so toggle works correctly
         QSettings settings("PortShift", "PortShift");
+        QStringList inputs = settings.value("inputs", QStringList()).toStringList();
+
+        // Find which index in our input list matches the current input
+        QString currentInputHex = QString("0x%1").arg(currentInput, 2, 16, QChar('0')).toUpper();
+        for (int i = 0; i < inputs.size(); ++i) {
+            if (inputs[i].compare(currentInputHex, Qt::CaseInsensitive) == 0) {
+                // Update the current index so next toggle goes to the right input
+                settings.setValue("currentInputIndex", i);
+                qDebug() << "Updated currentInputIndex to" << i << "for input" << currentInputHex;
+                break;
+            }
+        }
+
+        // Check if this is MY device's input
         QString myInputHex = settings.value("currentDeviceInput", "").toString();
 
         if (!myInputHex.isEmpty()) {
