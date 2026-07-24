@@ -18,6 +18,7 @@ public:
     static QStringList getInputSources();
     static QVector<MonitorInputInfo> queryAvailableInputs(int monitorIndex = 0);
     static QString getInputName(quint8 inputValue);
+    static quint8 getCurrentMonitorInput(int monitorIndex = 0);
 
 private:
     static bool setMonitorInput(int monitorIndex, quint8 inputSource);

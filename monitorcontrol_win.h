@@ -10,6 +10,7 @@
 class MonitorControlWin {
 public:
     static bool setMonitorInput(int monitorIndex, quint8 inputSource);
+    static quint8 getCurrentInput(int monitorIndex);
     static QVector<MonitorInputInfo> queryAvailableInputs(int monitorIndex);
 };
 

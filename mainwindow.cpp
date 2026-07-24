@@ -1,6 +1,7 @@
 #include "mainwindow.h"
 #include "settingsdialog.h"
 #include "monitorcontrol.h"
+#include "displaywakeup.h"
 #include <QApplication>
 #include <QMessageBox>
 #include <QHotkey>
@@ -9,9 +10,11 @@
 #include <QStyle>
 #include <QSettings>
 #include <QDebug>
+#include <QTimer>
 
 MainWindow::MainWindow(QWidget *parent)
-    : QMainWindow(parent), trayIcon(nullptr), trayMenu(nullptr), settingsDialog(nullptr), globalHotkey(nullptr) {
+    : QMainWindow(parent), trayIcon(nullptr), trayMenu(nullptr), settingsDialog(nullptr),
+      globalHotkey(nullptr), pollTimer(nullptr), lastKnownInput(0) {
 
     // Don't show the main window
     setWindowFlags(Qt::Tool | Qt::FramelessWindowHint);
@@ -20,6 +23,7 @@ MainWindow::MainWindow(QWidget *parent)
 
     setupTrayIcon();
     loadSettings();
+    setupInputPolling();
 }
 
 MainWindow::~MainWindow() {
@@ -27,6 +31,10 @@ MainWindow::~MainWindow() {
     if (globalHotkey) {
         globalHotkey->setRegistered(false);
         delete globalHotkey;
+    }
+    if (pollTimer) {
+        pollTimer->stop();
+        delete pollTimer;
     }
 }
 
@@ -125,4 +133,53 @@ void MainWindow::registerHotkey(const QKeySequence &sequence) {
 
 void MainWindow::onHotkeyChanged(const QKeySequence &sequence) {
     registerHotkey(sequence);
+}
+
+void MainWindow::setupInputPolling() {
+    QSettings settings("PortShift", "PortShift");
+    bool wakeEnabled = settings.value("wakeDisplayEnabled", false).toBool();
+
+    if (!wakeEnabled) {
+        qDebug() << "Display wake-up not enabled, skipping input polling";
+        return;
+    }
+
+    int pollInterval = settings.value("pollIntervalMs", 1000).toInt();
+
+    pollTimer = new QTimer(this);
+    connect(pollTimer, &QTimer::timeout, this, &MainWindow::pollMonitorInput);
+    pollTimer->start(pollInterval);
+
+    // Get initial input
+    lastKnownInput = MonitorControl::getCurrentMonitorInput(0);
+    qDebug() << "Input polling started, interval:" << pollInterval << "ms, current input:" << Qt::hex << lastKnownInput;
+}
+
+void MainWindow::pollMonitorInput() {
+    quint8 currentInput = MonitorControl::getCurrentMonitorInput(0);
+
+    if (currentInput == 0) {
+        // Failed to read, skip this poll
+        return;
+    }
+
+    // Check if input changed
+    if (currentInput != lastKnownInput) {
+        qDebug() << "Monitor input changed from" << Qt::hex << lastKnownInput << "to" << currentInput;
+        lastKnownInput = currentInput;
+
+        // Check if this is MY device's input
+        QSettings settings("PortShift", "PortShift");
+        QString myInputHex = settings.value("currentDeviceInput", "").toString();
+
+        if (!myInputHex.isEmpty()) {
+            bool ok;
+            quint8 myInput = myInputHex.toUInt(&ok, 16);
+
+            if (ok && myInput == currentInput) {
+                qDebug() << "Monitor switched to my input! Waking display...";
+                DisplayWakeup::wakeDisplay();
+            }
+        }
+    }
 }

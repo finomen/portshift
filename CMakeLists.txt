@@ -37,6 +37,8 @@ add_executable(PortShift
         monitorcontrol_win.cpp
         monitorcontrol_linux.h
         monitorcontrol_linux.cpp
+        displaywakeup.h
+        displaywakeup.cpp
 )
 
 target_link_libraries(PortShift

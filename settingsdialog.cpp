@@ -67,6 +67,21 @@ void SettingsDialog::setupUI() {
     inputLayout->addWidget(inputList);
     inputLayout->addLayout(buttonLayout);
 
+    // Wake display group
+    auto *wakeGroup = new QGroupBox("Display Wake-up", this);
+    auto *wakeLayout = new QVBoxLayout(wakeGroup);
+
+    wakeDisplayCheckbox = new QCheckBox("Wake display when switching to this device's input", this);
+    connect(wakeDisplayCheckbox, &QCheckBox::toggled, this, &SettingsDialog::onWakeDisplayToggled);
+
+    currentInputLabel = new QLabel("This device's input:", this);
+    currentInputCombo = new QComboBox(this);
+    currentInputCombo->setEnabled(false);
+
+    wakeLayout->addWidget(wakeDisplayCheckbox);
+    wakeLayout->addWidget(currentInputLabel);
+    wakeLayout->addWidget(currentInputCombo);
+
     // Dialog buttons
     auto *dialogButtonLayout = new QHBoxLayout();
     saveButton = new QPushButton("Save", this);
@@ -82,7 +97,13 @@ void SettingsDialog::setupUI() {
     // Add all to main layout
     mainLayout->addWidget(hotkeyGroup);
     mainLayout->addWidget(inputGroup);
+    mainLayout->addWidget(wakeGroup);
     mainLayout->addLayout(dialogButtonLayout);
+
+    // Connect input list changes to update combo
+    connect(inputList->model(), &QAbstractItemModel::rowsInserted, this, &SettingsDialog::onInputListChanged);
+    connect(inputList->model(), &QAbstractItemModel::rowsRemoved, this, &SettingsDialog::onInputListChanged);
+    connect(inputList->model(), &QAbstractItemModel::dataChanged, this, &SettingsDialog::onInputListChanged);
 }
 
 void SettingsDialog::loadSettings() {
@@ -108,6 +129,19 @@ void SettingsDialog::loadSettings() {
             inputList->addItem(input);
         }
     }
+
+    // Load wake display settings
+    bool wakeEnabled = settings.value("wakeDisplayEnabled", false).toBool();
+    wakeDisplayCheckbox->setChecked(wakeEnabled);
+
+    QString currentInput = settings.value("currentDeviceInput", "").toString();
+    updateCurrentInputCombo();
+
+    // Select the saved current input in combo
+    int index = currentInputCombo->findData(currentInput);
+    if (index >= 0) {
+        currentInputCombo->setCurrentIndex(index);
+    }
 }
 
 void SettingsDialog::saveSettings() {
@@ -126,6 +160,12 @@ void SettingsDialog::saveSettings() {
         inputs.append(hexValue);
     }
     settings.setValue("inputs", inputs);
+
+    // Save wake display settings
+    settings.setValue("wakeDisplayEnabled", wakeDisplayCheckbox->isChecked());
+    if (currentInputCombo->currentIndex() >= 0) {
+        settings.setValue("currentDeviceInput", currentInputCombo->currentData().toString());
+    }
 
     // Update monitor control with new inputs
     MonitorControl::setInputSources(inputs);
@@ -313,4 +353,48 @@ void SettingsDialog::onQueryMonitor() {
     layout->addLayout(buttonBox);
 
     queryDialog.exec();
+}
+
+void SettingsDialog::onWakeDisplayToggled(bool checked) {
+    currentInputCombo->setEnabled(checked);
+    currentInputLabel->setEnabled(checked);
+}
+
+void SettingsDialog::onInputListChanged() {
+    updateCurrentInputCombo();
+}
+
+void SettingsDialog::updateCurrentInputCombo() {
+    // Save current selection
+    QString currentSelection = currentInputCombo->currentData().toString();
+
+    // Rebuild combo from input list
+    currentInputCombo->clear();
+
+    for (int i = 0; i < inputList->count(); ++i) {
+        QListWidgetItem *item = inputList->item(i);
+        QString hexValue = item->data(Qt::UserRole).toString();
+        if (hexValue.isEmpty()) {
+            hexValue = item->text();
+        }
+
+        bool ok;
+        quint8 value = hexValue.toUInt(&ok, 16);
+        QString displayText;
+        if (ok) {
+            displayText = QString("%1 - %2")
+                .arg(hexValue.toUpper())
+                .arg(MonitorControl::getInputName(value));
+        } else {
+            displayText = hexValue;
+        }
+
+        currentInputCombo->addItem(displayText, hexValue);
+    }
+
+    // Restore selection if possible
+    int index = currentInputCombo->findData(currentSelection);
+    if (index >= 0) {
+        currentInputCombo->setCurrentIndex(index);
+    }
 }

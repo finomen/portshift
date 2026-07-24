@@ -66,6 +66,58 @@ bool MonitorControlLinux::setMonitorInput(int monitorIndex, quint8 inputSource) 
     return false;
 }
 
+quint8 MonitorControlLinux::getCurrentInput(int monitorIndex) {
+    const char *i2cDevices[] = {
+        "/dev/i2c-0", "/dev/i2c-1", "/dev/i2c-2",
+        "/dev/i2c-3", "/dev/i2c-4", "/dev/i2c-5"
+    };
+
+    const int DDC_ADDR = 0x37;
+
+    for (const char *device : i2cDevices) {
+        int fd = open(device, O_RDWR);
+        if (fd < 0) continue;
+
+        if (ioctl(fd, I2C_SLAVE, DDC_ADDR) < 0) {
+            close(fd);
+            continue;
+        }
+
+        // Request current VCP feature 0x60 (input source)
+        unsigned char cmd[5];
+        cmd[0] = 0x51; // Host address
+        cmd[1] = 0x82; // Length
+        cmd[2] = 0x01; // GET VCP feature
+        cmd[3] = 0x60; // VCP code for input source
+
+        unsigned char checksum = 0x50;
+        for (int i = 0; i < 4; i++) {
+            checksum ^= cmd[i];
+        }
+        cmd[4] = checksum;
+
+        if (write(fd, cmd, 5) == 5) {
+            // Wait for response
+            usleep(40000); // 40ms
+
+            unsigned char response[12];
+            if (read(fd, response, 12) > 0) {
+                // Response format: [addr][len][result][vcp_code][type][max_hi][max_lo][cur_hi][cur_lo][checksum]
+                if (response[2] == 0x02 && response[3] == 0x60) { // Success and correct VCP code
+                    quint8 currentValue = response[8]; // Current value low byte
+                    close(fd);
+                    qDebug() << "Current monitor input:" << Qt::hex << currentValue;
+                    return currentValue;
+                }
+            }
+        }
+
+        close(fd);
+    }
+
+    return 0;
+}
+
 QVector<MonitorInputInfo> MonitorControlLinux::queryAvailableInputs(int monitorIndex) {
     QVector<MonitorInputInfo> inputs;
 

@@ -1,4 +1,5 @@
 #include "monitorcontrol.h"
+#include "displaywakeup.h"
 #include <QSettings>
 #include <QDebug>
 
@@ -79,6 +80,14 @@ QString MonitorControl::getInputName(quint8 inputValue) {
         case 0x1B: return "USB-C";
         default: return QString("Input 0x%1").arg(inputValue, 2, 16, QChar('0')).toUpper();
     }
+}
+
+quint8 MonitorControl::getCurrentMonitorInput(int monitorIndex) {
+#ifdef Q_OS_WIN
+    return MonitorControlWin::getCurrentInput(monitorIndex);
+#else
+    return MonitorControlLinux::getCurrentInput(monitorIndex);
+#endif
 }
 
 bool MonitorControl::setMonitorInput(int monitorIndex, quint8 inputSource) {

@@ -9,6 +9,8 @@
 #include <QLabel>
 #include <QKeySequenceEdit>
 #include <QSettings>
+#include <QCheckBox>
+#include <QComboBox>
 
 class QHotkey;
 
@@ -29,6 +31,8 @@ private slots:
     void onMoveInputUp();
     void onMoveInputDown();
     void onQueryMonitor();
+    void onWakeDisplayToggled(bool checked);
+    void onInputListChanged();
     void saveSettings();
 
 protected:
@@ -38,6 +42,7 @@ private:
     void loadSettings();
     void setupUI();
     void stopRecording();
+    void updateCurrentInputCombo();
 
     QLabel *hotkeyLabel;
     QPushButton *changeHotkeyButton;
@@ -49,6 +54,10 @@ private:
     QPushButton *queryButton;
     QPushButton *saveButton;
     QPushButton *cancelButton;
+
+    QCheckBox *wakeDisplayCheckbox;
+    QComboBox *currentInputCombo;
+    QLabel *currentInputLabel;
 
     QKeySequence currentHotkey;
     bool recordingHotkey;

@@ -75,6 +75,53 @@ bool MonitorControlWin::setMonitorInput(int monitorIndex, quint8 inputSource) {
     return success;
 }
 
+quint8 MonitorControlWin::getCurrentInput(int monitorIndex) {
+    MonitorEnumData enumData = { monitorIndex, nullptr };
+
+    EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR hMon, HDC, LPRECT, LPARAM lParam) -> BOOL {
+        auto *data = reinterpret_cast<MonitorEnumData*>(lParam);
+        if (data->counter == 0) {
+            data->monitor = hMon;
+            return FALSE;
+        }
+        data->counter--;
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&enumData));
+
+    HMONITOR hMonitor = enumData.monitor;
+    if (!hMonitor) {
+        return 0;
+    }
+
+    DWORD numPhysicalMonitors;
+    if (!GetNumberOfPhysicalMonitorsFromHMONITOR(hMonitor, &numPhysicalMonitors)) {
+        return 0;
+    }
+
+    auto *physicalMonitors = new PHYSICAL_MONITOR[numPhysicalMonitors];
+    if (!GetPhysicalMonitorsFromHMONITOR(hMonitor, numPhysicalMonitors, physicalMonitors)) {
+        delete[] physicalMonitors;
+        return 0;
+    }
+
+    quint8 currentInput = 0;
+    if (numPhysicalMonitors > 0) {
+        DWORD currentValue = 0;
+        DWORD maxValue = 0;
+
+        // Get VCP feature 0x60 (input source)
+        if (GetVCPFeatureAndVCPFeatureReply(physicalMonitors[0].hPhysicalMonitor, 0x60, nullptr, &currentValue, &maxValue)) {
+            currentInput = static_cast<quint8>(currentValue);
+            qDebug() << "Current monitor input:" << Qt::hex << currentInput;
+        }
+    }
+
+    DestroyPhysicalMonitors(numPhysicalMonitors, physicalMonitors);
+    delete[] physicalMonitors;
+
+    return currentInput;
+}
+
 QVector<MonitorInputInfo> MonitorControlWin::queryAvailableInputs(int monitorIndex) {
     QVector<MonitorInputInfo> inputs;
 
