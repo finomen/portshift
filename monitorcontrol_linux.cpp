@@ -3,28 +3,84 @@
 #ifndef Q_OS_WIN
 
 #include <QDebug>
+#include <QDir>
+#include <QStringList>
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/ioctl.h>
 #include <linux/i2c-dev.h>
+#include <algorithm>
 #include <cstring>
+
+namespace {
+
+const int DDC_ADDR = 0x37; // DDC/CI slave address (7-bit)
+
+// Checksum seed for a host->display packet is the 8-bit write address (0x37 << 1).
+const unsigned char DDC_WRITE_XOR = DDC_ADDR << 1; // 0x6E
+
+// Enumerate every /dev/i2c-* bus, sorted numerically. The DDC/CI monitor is not
+// necessarily on a low-numbered bus (e.g. a Dell over DP can land on i2c-15).
+QStringList i2cBuses() {
+    QDir dev("/dev");
+    QStringList entries = dev.entryList(QStringList() << "i2c-*", QDir::System);
+
+    // Sort by the numeric suffix so i2c-2 comes before i2c-10.
+    std::sort(entries.begin(), entries.end(), [](const QString &a, const QString &b) {
+        return a.mid(4).toInt() < b.mid(4).toInt();
+    });
+
+    QStringList paths;
+    for (const QString &e : entries) {
+        paths << "/dev/" + e;
+    }
+    return paths;
+}
+
+// Perform a DDC/CI "Get VCP feature" exchange for the given VCP code on an open,
+// address-configured fd. Returns true and fills currentValue on a valid response.
+bool ddcGetVcp(int fd, quint8 vcpCode, quint8 &currentValue) {
+    unsigned char cmd[5];
+    cmd[0] = 0x51;    // Host source address
+    cmd[1] = 0x82;    // Length: 0x80 | 2 data bytes
+    cmd[2] = 0x01;    // GET VCP feature
+    cmd[3] = vcpCode; // VCP code
+
+    unsigned char checksum = DDC_WRITE_XOR;
+    for (int i = 0; i < 4; i++) {
+        checksum ^= cmd[i];
+    }
+    cmd[4] = checksum;
+
+    if (write(fd, cmd, 5) != 5) {
+        return false;
+    }
+
+    usleep(50000); // DDC/CI requires >=40ms before reading the reply
+
+    unsigned char response[12];
+    if (read(fd, response, sizeof(response)) != (ssize_t)sizeof(response)) {
+        return false;
+    }
+
+    // DDC/CI "VCP feature reply" layout:
+    //   [0]src [1]len [2]reply-op(0x02) [3]result(0x00=ok) [4]vcp-code
+    //   [5]type [6]max-hi [7]max-lo [8]cur-hi [9]cur-lo [10]checksum
+    if (response[2] == 0x02 && response[3] == 0x00 && response[4] == vcpCode) {
+        currentValue = response[9]; // current value, low byte
+        return true;
+    }
+    return false;
+}
+
+} // namespace
 
 // DDC/CI communication over I2C
 bool MonitorControlLinux::setMonitorInput(int monitorIndex, quint8 inputSource) {
-    // Try common I2C device paths for monitors
-    const char *i2cDevices[] = {
-        "/dev/i2c-0",
-        "/dev/i2c-1",
-        "/dev/i2c-2",
-        "/dev/i2c-3",
-        "/dev/i2c-4",
-        "/dev/i2c-5"
-    };
+    Q_UNUSED(monitorIndex);
 
-    const int DDC_ADDR = 0x37; // DDC/CI address
-
-    for (const char *device : i2cDevices) {
-        int fd = open(device, O_RDWR);
+    for (const QString &device : i2cBuses()) {
+        int fd = open(device.toLocal8Bit().constData(), O_RDWR);
         if (fd < 0) {
             continue; // Try next device
         }
@@ -34,27 +90,34 @@ bool MonitorControlLinux::setMonitorInput(int monitorIndex, quint8 inputSource) 
             continue;
         }
 
-        // Build DDC/CI command to set input source (VCP code 0x60)
-        // DDC/CI packet format:
-        // [Source Address][Length][VCP Command][VCP Code][Value][Checksum]
-        unsigned char cmd[7];
-        cmd[0] = 0x51; // Host address
-        cmd[1] = 0x84; // Length (4 bytes following)
-        cmd[2] = 0x03; // SET VCP feature
-        cmd[3] = 0x60; // VCP code for input source
-        cmd[4] = 0x00; // High byte (always 0 for input source)
-        cmd[5] = inputSource; // Low byte (input source value)
+        // Only send to a bus that actually has a DDC/CI-capable monitor. This
+        // skips buses with no monitor and panels that don't speak DDC/CI (e.g.
+        // the internal laptop eDP), avoiding a write to the wrong device.
+        quint8 current;
+        if (!ddcGetVcp(fd, 0x60, current)) {
+            close(fd);
+            continue;
+        }
 
-        // Calculate checksum (XOR of all bytes including virtual 0x50 destination)
-        unsigned char checksum = 0x50; // Destination address (implicit)
+        // Build DDC/CI "Set VCP feature" command (VCP code 0x60 = input source):
+        // [source][length][SET][VCP code][value high][value low][checksum]
+        unsigned char cmd[7];
+        cmd[0] = 0x51;        // Host source address
+        cmd[1] = 0x84;        // Length: 0x80 | 4 data bytes
+        cmd[2] = 0x03;        // SET VCP feature
+        cmd[3] = 0x60;        // VCP code for input source
+        cmd[4] = 0x00;        // Value high byte (0 for input source)
+        cmd[5] = inputSource; // Value low byte (input source value)
+
+        // Checksum XORs all bytes, seeded with the display write address (0x6E).
+        unsigned char checksum = DDC_WRITE_XOR;
         for (int i = 0; i < 6; i++) {
             checksum ^= cmd[i];
         }
         cmd[6] = checksum;
 
-        // Send command
         if (write(fd, cmd, 7) == 7) {
-            qDebug() << "Successfully sent DDC/CI command to" << device;
+            qDebug() << "Successfully sent DDC/CI set-input command to" << device;
             close(fd);
             return true;
         }
@@ -67,15 +130,10 @@ bool MonitorControlLinux::setMonitorInput(int monitorIndex, quint8 inputSource) 
 }
 
 quint8 MonitorControlLinux::getCurrentInput(int monitorIndex) {
-    const char *i2cDevices[] = {
-        "/dev/i2c-0", "/dev/i2c-1", "/dev/i2c-2",
-        "/dev/i2c-3", "/dev/i2c-4", "/dev/i2c-5"
-    };
+    Q_UNUSED(monitorIndex);
 
-    const int DDC_ADDR = 0x37;
-
-    for (const char *device : i2cDevices) {
-        int fd = open(device, O_RDWR);
+    for (const QString &device : i2cBuses()) {
+        int fd = open(device.toLocal8Bit().constData(), O_RDWR);
         if (fd < 0) continue;
 
         if (ioctl(fd, I2C_SLAVE, DDC_ADDR) < 0) {
@@ -83,33 +141,11 @@ quint8 MonitorControlLinux::getCurrentInput(int monitorIndex) {
             continue;
         }
 
-        // Request current VCP feature 0x60 (input source)
-        unsigned char cmd[5];
-        cmd[0] = 0x51; // Host address
-        cmd[1] = 0x82; // Length
-        cmd[2] = 0x01; // GET VCP feature
-        cmd[3] = 0x60; // VCP code for input source
-
-        unsigned char checksum = 0x50;
-        for (int i = 0; i < 4; i++) {
-            checksum ^= cmd[i];
-        }
-        cmd[4] = checksum;
-
-        if (write(fd, cmd, 5) == 5) {
-            // Wait for response
-            usleep(40000); // 40ms
-
-            unsigned char response[12];
-            if (read(fd, response, 12) > 0) {
-                // Response format: [addr][len][result][vcp_code][type][max_hi][max_lo][cur_hi][cur_lo][checksum]
-                if (response[2] == 0x02 && response[3] == 0x60) { // Success and correct VCP code
-                    quint8 currentValue = response[8]; // Current value low byte
-                    close(fd);
-                    qDebug() << "Current monitor input:" << Qt::hex << currentValue;
-                    return currentValue;
-                }
-            }
+        quint8 currentValue;
+        if (ddcGetVcp(fd, 0x60, currentValue)) {
+            close(fd);
+            qDebug() << "Current monitor input:" << Qt::hex << currentValue;
+            return currentValue;
         }
 
         close(fd);
@@ -119,17 +155,12 @@ quint8 MonitorControlLinux::getCurrentInput(int monitorIndex) {
 }
 
 QVector<MonitorInputInfo> MonitorControlLinux::queryAvailableInputs(int monitorIndex) {
+    Q_UNUSED(monitorIndex);
+
     QVector<MonitorInputInfo> inputs;
 
-    const char *i2cDevices[] = {
-        "/dev/i2c-0", "/dev/i2c-1", "/dev/i2c-2",
-        "/dev/i2c-3", "/dev/i2c-4", "/dev/i2c-5"
-    };
-
-    const int DDC_ADDR = 0x37;
-
-    for (const char *device : i2cDevices) {
-        int fd = open(device, O_RDWR);
+    for (const QString &device : i2cBuses()) {
+        int fd = open(device.toLocal8Bit().constData(), O_RDWR);
         if (fd < 0) continue;
 
         if (ioctl(fd, I2C_SLAVE, DDC_ADDR) < 0) {
@@ -137,24 +168,17 @@ QVector<MonitorInputInfo> MonitorControlLinux::queryAvailableInputs(int monitorI
             continue;
         }
 
-        // Request capabilities (VCP code 0xF3 - Capabilities Request)
-        unsigned char getCapCmd[5];
-        getCapCmd[0] = 0x51;  // Host address
-        getCapCmd[1] = 0x83;  // Length
-        getCapCmd[2] = 0xF3;  // Capabilities request
-        getCapCmd[3] = 0x00;  // Offset high
-        getCapCmd[4] = 0x00;  // Offset low
-
-        unsigned char checksum = 0x50;
-        for (int i = 0; i < 5; i++) {
-            checksum ^= getCapCmd[i];
-        }
-
-        // Note: Full DDC/CI capabilities query is complex
-        // For simplicity, return common defaults
+        // Only report inputs for a bus with a responding DDC/CI monitor.
+        quint8 current;
+        bool hasMonitor = ddcGetVcp(fd, 0x60, current);
         close(fd);
 
-        // If we got here, we found a working I2C device
+        if (!hasMonitor) {
+            continue;
+        }
+
+        // Note: a full DDC/CI capabilities (0xF3) parse is complex; return the
+        // common input sources as defaults for a detected monitor.
         inputs.append({0x0F, "DisplayPort-1"});
         inputs.append({0x11, "HDMI-1"});
         inputs.append({0x12, "HDMI-2"});
