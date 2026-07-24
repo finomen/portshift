@@ -1,0 +1,128 @@
+#include "mainwindow.h"
+#include "settingsdialog.h"
+#include "monitorcontrol.h"
+#include <QApplication>
+#include <QMessageBox>
+#include <QHotkey>
+#include <QPixmap>
+#include <QPainter>
+#include <QStyle>
+#include <QSettings>
+#include <QDebug>
+
+MainWindow::MainWindow(QWidget *parent)
+    : QMainWindow(parent), trayIcon(nullptr), trayMenu(nullptr), settingsDialog(nullptr), globalHotkey(nullptr) {
+
+    // Don't show the main window
+    setWindowFlags(Qt::Tool | Qt::FramelessWindowHint);
+    setAttribute(Qt::WA_TranslucentBackground);
+    resize(0, 0);
+
+    setupTrayIcon();
+    loadSettings();
+}
+
+MainWindow::~MainWindow() {
+    saveSettings();
+    if (globalHotkey) {
+        globalHotkey->setRegistered(false);
+        delete globalHotkey;
+    }
+}
+
+void MainWindow::setupTrayIcon() {
+    // Create tray icon
+    trayIcon = new QSystemTrayIcon(this);
+
+    // Create a simple icon using QStyle or use SP_ComputerIcon
+    QIcon icon = style()->standardIcon(QStyle::SP_ComputerIcon);
+    if (icon.isNull()) {
+        // Fallback: create a simple pixmap
+        QPixmap pixmap(16, 16);
+        pixmap.fill(Qt::transparent);
+        QPainter painter(&pixmap);
+        painter.setBrush(QBrush(Qt::darkBlue));
+        painter.drawRect(2, 2, 12, 12);
+        icon = QIcon(pixmap);
+    }
+    trayIcon->setIcon(icon);
+    trayIcon->setToolTip("PortShift - Monitor Input Switcher");
+
+    // Create tray menu
+    trayMenu = new QMenu(this);
+
+    settingsAction = new QAction("Settings", this);
+    connect(settingsAction, &QAction::triggered, this, &MainWindow::showSettings);
+
+    exitAction = new QAction("Exit", this);
+    connect(exitAction, &QAction::triggered, qApp, &QApplication::quit);
+
+    trayMenu->addAction(settingsAction);
+    trayMenu->addSeparator();
+    trayMenu->addAction(exitAction);
+
+    trayIcon->setContextMenu(trayMenu);
+
+    connect(trayIcon, &QSystemTrayIcon::activated, this, &MainWindow::onTrayIconActivated);
+
+    trayIcon->show();
+}
+
+void MainWindow::showSettings() {
+    if (!settingsDialog) {
+        settingsDialog = new SettingsDialog(this);
+        connect(settingsDialog, &SettingsDialog::hotkeyChanged, this, &MainWindow::onHotkeyChanged);
+    }
+    settingsDialog->show();
+    settingsDialog->raise();
+    settingsDialog->activateWindow();
+}
+
+void MainWindow::switchInput() {
+    MonitorControl::switchInput();
+}
+
+void MainWindow::onTrayIconActivated(QSystemTrayIcon::ActivationReason reason) {
+    if (reason == QSystemTrayIcon::DoubleClick) {
+        showSettings();
+    }
+}
+
+void MainWindow::loadSettings() {
+    QSettings settings("PortShift", "PortShift");
+    QString hotkeyStr = settings.value("hotkey", "Ctrl+Shift+M").toString();
+    registerHotkey(QKeySequence(hotkeyStr));
+}
+
+void MainWindow::saveSettings() {
+    // Settings are saved in SettingsDialog
+}
+
+void MainWindow::registerHotkey(const QKeySequence &sequence) {
+    // Unregister old hotkey
+    if (globalHotkey) {
+        globalHotkey->setRegistered(false);
+        delete globalHotkey;
+        globalHotkey = nullptr;
+    }
+
+    if (sequence.isEmpty()) {
+        return;
+    }
+
+    // Register new hotkey
+    globalHotkey = new QHotkey(sequence, true, this);
+    if (globalHotkey->isRegistered()) {
+        connect(globalHotkey, &QHotkey::activated, this, &MainWindow::switchInput);
+        qDebug() << "Hotkey registered:" << sequence.toString();
+    } else {
+        qWarning() << "Failed to register hotkey:" << sequence.toString();
+        trayIcon->showMessage("PortShift - Hotkey Registration Failed",
+                              "Could not register hotkey " + sequence.toString() + ". It may be in use by another application.",
+                              QSystemTrayIcon::Warning, 3000);
+    }
+}
+
+void MainWindow::onHotkeyChanged(const QKeySequence &sequence) {
+    registerHotkey(sequence);
+}
