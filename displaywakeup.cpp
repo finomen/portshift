@@ -3,6 +3,10 @@
 
 #ifdef Q_OS_WIN
 #include <windows.h>
+#else
+#include <X11/Xlib.h>
+#include <X11/keysym.h>
+#include <X11/extensions/XTest.h>
 #endif
 
 void DisplayWakeup::wakeDisplay() {
@@ -25,10 +29,25 @@ void DisplayWakeup::wakeDisplay() {
     qDebug() << "Display wake-up: Simulated Shift key press";
 
 #else
-    // On Linux, try xdotool or similar
-    // For simplicity, we'll use a mouse move
-    system("xdotool mousemove_relative 0 1");
-    system("xdotool mousemove_relative 0 -1");
-    qDebug() << "Display wake-up: Mouse move simulated";
+    // On Linux (X11/XWayland), mirror the Windows behaviour: fake a Shift
+    // key press/release via the XTEST extension. This wakes the display
+    // without typing anything and needs no external tools like xdotool.
+    Display *display = XOpenDisplay(nullptr);
+    if (!display) {
+        qWarning() << "Display wake-up: could not open X display";
+        return;
+    }
+
+    KeyCode shift = XKeysymToKeycode(display, XK_Shift_L);
+    if (shift != 0) {
+        XTestFakeKeyEvent(display, shift, True, 0);  // key down
+        XTestFakeKeyEvent(display, shift, False, 0); // key up
+        XFlush(display);
+        qDebug() << "Display wake-up: Simulated Shift key press";
+    } else {
+        qWarning() << "Display wake-up: could not resolve Shift keycode";
+    }
+
+    XCloseDisplay(display);
 #endif
 }

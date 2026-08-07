@@ -50,6 +50,11 @@ target_link_libraries(PortShift
 
 if (WIN32)
     target_link_libraries(PortShift Dxva2)
+else()
+    # Linux display wake-up fakes a key press via the X11 XTEST extension.
+    find_package(X11 REQUIRED)
+    target_link_libraries(PortShift ${X11_LIBRARIES} ${X11_XTest_LIB})
+    target_include_directories(PortShift PRIVATE ${X11_INCLUDE_DIR})
 endif()
 
 if (WIN32)
